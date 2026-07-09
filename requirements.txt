@@ -1,0 +1,33 @@
+# DARLIN — Python dependencies
+# Tested with Python 3.10
+#
+# NOTE: `pyenergyplus` is NOT installed via pip. It ships with EnergyPlus
+#       (C:\EnergyPlusV24-1-0\) and is loaded inside the EnergyPlus runtime
+#       when it executes the PythonPlugin. You do not pip-install it.
+
+# --- Building-energy modeling ---
+eppy==0.5.63                     # IDF editing (run_doe_multizone.py)
+
+# --- Retrieval-Augmented Generation (RAG) ---
+faiss-cpu==1.11.0                # vector index (use faiss-gpu if you have CUDA)
+langchain==0.3.25
+langchain-community==0.3.25      # FAISS vectorstore, HuggingFaceEmbeddings
+sentence-transformers==4.1.0     # all-MiniLM-L6-v2 embeddings
+transformers==4.52.4
+torch==2.7.1                     # backend for sentence-transformers
+
+# --- LLM provider (Gemini via Vertex AI) ---
+google-cloud-aiplatform==1.139.0 # provides the `vertexai` SDK
+google-auth==2.48.0              # service-account credentials
+
+# --- Utilities ---
+numpy==2.2.6
+requests==2.32.4                 # used for the OpenAI-compatible provider path
+python-dotenv==1.1.0             # loads AI_API_KEY from .env
+PyYAML==6.0.1                    # microzonal control config (config.yaml)
+
+# --- Microzonal (4-zone real-BMS) control ---
+# The new control_loop.py stack (state.py, config.py, bms/, safety.py,
+# coordinator.py, reasoning.py) runs with ONLY PyYAML + stdlib. The RAG and
+# vertexai deps above are optional there: literature RAG is off by default and
+# the loop falls back to a rule-based reasoner when the LLM is unavailable.

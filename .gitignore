@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Runtime artifacts
+logs/
+output_doe_multizone_*/
+darlin_json_logs/
+*.jsonl
+
+# Credentials / secrets (never commit)
+vertexai/
+*.env
+.env
+*-service-account*.json
+application_default_credentials.json
+
+# Large / non-code data
+data/
+weather/
+*.epw
+mzooc.pdf
+
+# Reference-only nested project (not part of DARLIN-Loop)
+DARLIN/
+
+# Development docs — keep only README.md in the repo
+*.md
+!README.md
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,165 @@
+# DARLIN microzonal (4-zone) control configuration.
+#
+# One physical room, 4 conceptual micro-zones (VAV terminals). All tunables
+# that used to be scattered as constants across reasoning_server.py and
+# energyplus_plugin.py live here. Units are deployment-defined; the values
+# below are nominal defaults for the mock driver and should be re-pointed to
+# real BMS engineering units during commissioning.
+
+zones: [zone_1, zone_2, zone_3, zone_4]
+
+# Optional free-text spatial hint per zone (replaces DOE cardinal-orientation
+# inference). Fed to the LLM prompt. Leave blank if not meaningful.
+zone_context:
+  zone_1: "near south-facing window"
+  zone_2: "near east-facing window"
+  zone_3: "building interior"
+  zone_4: "near west-facing window"
+
+loop:
+  interval_seconds: 300      # wall-clock control cadence (5 min)
+  history_length: 12         # rolling observations kept per zone
+  min_history_to_act: 3      # cold-start gate: act only once >= this many samples
+  write_enabled: false       # GLOBAL KILL SWITCH. false = dry-run (log, never actuate)
+
+comfort:
+  target_temp_c: 23.0
+  band_c: 0.5                # +/- comfort band around target for occupied zones
+  occupied_threshold: 1.0    # people_count >= this => occupied
+  unoccupied_relax_c: 2.0    # extra upward setpoint drift allowed when empty
+  # Absolute hard guardrail, enforced independently of the LLM:
+  abs_min_temp_c: 20.0
+  abs_max_temp_c: 27.0
+
+# Per-action bounds + max change per control tick (ramp limit). Enforced in
+# code (safety.py), never delegated to the LLM.
+#
+# `step` = discrete-action resolution: the actuator (and the discrete action
+# space) accepts only values on the grid {min, min+step, ..., max}. Every final
+# command is snapped onto this grid (airflow floors so the shared-AHU capacity
+# sum is never exceeded; the others snap to nearest). Set step: 0 to keep a
+# field continuous. Keep step <= max_ramp_per_tick so snapping can't defeat the
+# ramp limit, and make safe_default land on the grid.
+limits:
+  temp_setpoint:
+    min: 20.0
+    max: 26.0
+    max_ramp_per_tick: 1.0
+    step: 0.5              # 0.5 C resolution
+  airflow_setpoint:
+    min: 0.0
+    max: 500.0
+    max_ramp_per_tick: 100.0
+    step: 50.0            # 50-unit resolution
+  damper_ratio:            # percent open, 0-100
+    min: 0.0
+    max: 100.0
+    max_ramp_per_tick: 25.0
+    step: 5.0             # 5% resolution
+
+ahu:
+  supply_temp_c_nominal: 13.0
+  airflow_capacity: 1500.0   # shared max TOTAL supply airflow across the 4 zones
+
+# Physical adjacency between micro-zones (P2). Which zones share a virtual
+# boundary. Authored from the deployment's spatial layout (a 2x2 grid here:
+#   zone_1 zone_2
+#   zone_3 zone_4 ). Drives setback-flow-vs-temperature choice and the
+# inter-zone coupling guardrail. A zone absent here is treated as isolated.
+adjacency:
+  zone_1: [zone_2, zone_3]
+  zone_2: [zone_1, zone_4]
+  zone_3: [zone_1, zone_4]
+  zone_4: [zone_2, zone_3]
+
+# Occupancy-centric SETBACK policy (MZOCC-informed; Jacob et al. 2023).
+# Replaces the old "shut empty zones off" rule, which CFD shows is the WORST
+# micro-zonal strategy (air-jet convergence, cool-air loss, longer cooldown).
+# Empty zones instead run in one of two setback modes chosen by adjacency:
+#   setback_flow  -> empty zone ADJACENT to an occupied one: keep LOW, non-zero
+#                    airflow so its jet deflects into and widens the occupied
+#                    zone's jet (paper strategy A3a).
+#   setback_temp  -> empty zone NOT adjacent to any occupied one: raise setpoint
+#                    to reduce inter-zone temperature gap and cool-air loss (A4b).
+setback:
+  enabled: true
+  temp_c: 26.0               # setback_temp: relaxed setpoint for isolated empty zones
+  flow_airflow: 120.0        # setback_flow: low but non-zero airflow setpoint
+  flow_damper: 25.0          # setback_flow: low but non-zero damper opening
+  # Hard floor enforced in safety.py: an empty zone adjacent to an occupied one
+  # may NEVER be commanded below this airflow (prevents the A2 "shut-off" failure
+  # mode). Capacity scaling still wins over this floor if the AHU is saturated.
+  adjacent_airflow_floor: 90.0
+
+# Inter-zone thermal-coupling guardrail (P4). Adjacent zones whose cooling
+# setpoints differ by more than this leak cool air across the virtual boundary;
+# the coordinator pulls the (empty) setback zone's setpoint down toward its
+# occupied neighbor to shrink the gap. Only setback zones are adjusted.
+coupling:
+  max_adjacent_setpoint_delta_c: 3.0
+
+# Post-setpoint buffer / anti-oscillation (P5). After an occupied zone first
+# reaches its comfort band, temperature oscillates as adjacent zones couple in;
+# hold cooling (don't ease airflow/setpoint) while the last-``hold_ticks``
+# samples show it only just entered the band, so it settles below setpoint.
+buffer:
+  hold_ticks: 2
+
+# Occupant consolidation (P6). Concentrating a few scattered occupants into an
+# already-occupied zone lets the vacated zone run in setback -> the paper's
+# top savings lever (ref: Nagarathinam et al., user placement). The engagement
+# layer only PROPOSES relocation nudges; occupants are free to decline.
+consolidation:
+  enabled: true
+  max_movable_occupancy: 2   # only suggest emptying occupied zones with <= this many people
+
+# Occupant-in-the-loop engagement (P6 live wiring). Each tick the loop proposes
+# consolidation nudges, delivers them through a channel, and polls feedback;
+# accepted relocations feed back into occupancy on later ticks. Delivery to real
+# people is an outward action -- keep channel=none in production until a real
+# channel + consent flow exists.
+engagement:
+  enabled: true
+  channel: mock              # mock | none
+  propose_every_ticks: 1     # how often to propose nudges (cadence gate)
+  mock:
+    accept_prob: 0.7         # simulated occupant acceptance rate
+    response_delay_polls: 1  # ticks between delivery and feedback
+    seed: 0
+
+safety:
+  staleness_seconds: 900     # reading older than this => stale => fail-safe
+  readback_max_retries: 3
+  readback_tolerance:        # write is "confirmed" if re-read within this delta
+    temp_setpoint: 0.3
+    airflow_setpoint: 25.0
+    damper_ratio: 5.0
+  # Fail-safe command used on cold start and when reasoning/reads fail:
+  safe_default:
+    temp_setpoint: 23.0
+    airflow_setpoint: 200.0
+    damper_ratio: 50.0
+
+llm:
+  enabled: true              # false => deterministic rule-based fallback only
+  provider: gemini           # gemini | openai
+  gemini_model_name: gemini-2.5-pro
+  google_project: hai-gcp-a-model
+  google_location: us-central1
+  google_credentials_path: ./vertexai/hai-gcp-a-model-cf6cdabcfe21.json
+  # OpenAI-compatible fallback (used when provider == openai)
+  api_key_env: AI_API_KEY
+  api_base_url: https://aiapi-prod.stanford.edu/v1
+  model_name: o3-mini
+
+rag:
+  literature_enabled: false  # PDF-literature RAG; off until data/text index present
+  pdf_db_path: ./data/text
+  top_k: 3
+
+bms:
+  driver: mock               # mock | energyplus | real
+  point_map: {}              # real-driver BACnet/REST/DB point map (Phase 8)
+
+logging:
+  dir: logs
